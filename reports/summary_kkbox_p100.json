@@ -1,0 +1,73 @@
+{
+  "users_members": 6769473,
+  "users_logs": 5339422,
+  "log_rows": 410502905,
+  "tx_rows": 22978755,
+  "payers_any": 1805991,
+  "bad_users": 3819,
+  "label_coverage": 0.9446375617958702,
+  "label_agreement": 0.9825346640866492,
+  "churn_official": 0.05996617199712366,
+  "churn_ours": 0.04253716432438555,
+  "defect_share": {
+    "transactions": 0.03905416111534328,
+    "user_logs": 0.000508366682569518,
+    "members": 0.0015278885077169228
+  },
+  "baseline": {
+    "nsm": 783675.0,
+    "paying": 1219702.0,
+    "engaged_share": 0.6425154543928698,
+    "active_days": 13.960911251597038,
+    "cancel_rate": 0.02454672430474784,
+    "renewal_rate": 0.9421288931688627
+  },
+  "c30": 0.1264294094045823,
+  "c30_base": 0.12188260568343585,
+  "new_payers_base": 25099.333333333332,
+  "auto_renew_share": 0.8838679813432527,
+  "arppu_30d": 129.11667898942153,
+  "completion_rate": 0.778442361280019,
+  "dau_base": 579657.4258832565,
+  "wau_base": 907890.25,
+  "mau_base": 1115091.3333333333,
+  "stickiness_base": 0.5199595262261755,
+  "retention": {
+    "M1": 0.9945985284179785,
+    "M3": 0.8409992871536869,
+    "M6": 0.8034761086068543,
+    "M12": 0.7335795529546355
+  },
+  "ltv12": 355.26634899950545,
+  "ltv_formula": 493.82493052100136,
+  "lifetime_months": 12.645729991337591,
+  "churn_per_cycle": 0.08903930208923116,
+  "arppu_fy": 130.16908496893805,
+  "cac_promo": 33.67533570057271,
+  "ltv_cac_promo": 10.549749293025267,
+  "max_marketing_cac": 84.74678063259577,
+  "hypothesis": {
+    "events": 1868304,
+    "manual_lt": 0.6215992162182531,
+    "manual_ge": 0.17952323753161653,
+    "manual_p": 0.0,
+    "auto_lt": 0.03358122478914558,
+    "auto_ge": 0.010920020351375289,
+    "auto_p": 0.0
+  },
+  "reidentification_unique_share": 0.0002540761935927571,
+  "success_criteria": {
+    "nsm_target": 822858.75,
+    "manual_renewal_target": 0.7503129361143879,
+    "cancel_rate_cap": 0.02954672430474784,
+    "mde_1m": 0.007072340041299379
+  },
+  "run": {
+    "data": "kkbox",
+    "sample_pct": 100,
+    "python": "3.13.11",
+    "duckdb": "2.0.0",
+    "pandas": "3.0.5",
+    "generated_at": "2026-10-30T23:29:55"
+  }
+}

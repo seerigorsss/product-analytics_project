@@ -1,0 +1,69 @@
+{
+  "users_members": 53536,
+  "users_logs": 24298,
+  "log_rows": 229934,
+  "tx_rows": 68018,
+  "payers_any": 18126,
+  "bad_users": 36,
+  "label_coverage": 0.9416868442292171,
+  "label_agreement": 0.9838225841011357,
+  "churn_official": 0.05860295693164774,
+  "churn_ours": 0.042639811442039856,
+  "defect_share": {
+    "transactions": 0.03933737507284699,
+    "user_logs": 0.0005067778815084968,
+    "members": 0.001396689111705725
+  },
+  "baseline": {
+    "nsm": 788066.6666666667,
+    "paying": 1224266.6666666665,
+    "engaged_share": 0.6436984307046433,
+    "active_days": 13.962658193481085,
+    "cancel_rate": 0.023634681518207648,
+    "renewal_rate": 0.9428285928410834
+  },
+  "c30": 0.12506531135705126,
+  "auto_renew_share": 0.886848635235732,
+  "arppu_30d": 129.14163853856257,
+  "completion_rate": 0.7769320471227888,
+  "dau_base": 581251.8817204301,
+  "wau_base": 911925.0,
+  "mau_base": 1118700.0,
+  "stickiness_base": 0.5197041004473927,
+  "retention": {
+    "M1": 0.9947900221029365,
+    "M3": 0.8420055134390075,
+    "M6": 0.7967463739709918,
+    "M12": 0.7289744981009224
+  },
+  "ltv12": 353.410455136541,
+  "ltv_formula": 490.4476256805116,
+  "lifetime_months": 12.549283096737467,
+  "churn_per_cycle": 0.08987308987308987,
+  "arppu_fy": 130.27241527128007,
+  "cac_promo": 33.24584308625918,
+  "ltv_cac_promo": 10.63021485782711,
+  "max_marketing_cac": 84.55764195925448,
+  "hypothesis": {
+    "manual_churn_lt8": 0.654485049833887,
+    "manual_churn_ge8": 0.18061897513952307,
+    "auto_churn_lt8": 0.03720171928264414,
+    "auto_churn_ge8": 0.009303287161463718,
+    "events": 18693
+  },
+  "reidentification_unique_share": 0.3736522365885589,
+  "success_criteria": {
+    "nsm_target": 827470.0000000001,
+    "manual_renewal_target": 0.7459425998874508,
+    "cancel_rate_cap": 0.02863468151820765,
+    "mde_1m": 0.007257078996318067
+  },
+  "run": {
+    "data": "kkbox",
+    "sample_pct": 1,
+    "python": "3.13.11",
+    "duckdb": "2.0.0",
+    "pandas": "3.0.5",
+    "generated_at": "2026-10-30T20:08:05"
+  }
+}

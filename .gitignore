@@ -1,0 +1,29 @@
+# ── данные: не коммитим (правила соревнования Kaggle запрещают передачу, плюс десятки ГБ) ──
+data/raw/*
+data/fake/*
+data/processed/*
+data/tmp/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+*.7z
+*.zip
+*.csv
+*.parquet
+*.duckdb
+*.duckdb.wal
+
+# ── окружение и секреты ──
+.venv/
+venv/
+env/
+.env
+kaggle.json
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# ── ОС и редакторы ──
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
