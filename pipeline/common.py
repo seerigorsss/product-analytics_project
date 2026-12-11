@@ -17,11 +17,64 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def system_memory_bytes() -> int | None:
+    """Сколько памяти реально доступно процессу: лимит контейнера (cgroup), иначе вся память машины / VM WSL2."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            value = Path(path).read_text().strip()
+            if value.isdigit() and int(value) < 1 << 50:   # «max» или огромное число — лимита нет
+                return int(value)
+        except OSError:
+            pass
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import psutil  # noqa: PLC0415 — есть в окружении Jupyter; на Windows /proc нет
+
+        return int(psutil.virtual_memory().total)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def parse_size(text: str) -> float | None:
+    """'10GB' / '6GiB' / '512MB' → байты."""
+    t = text.strip().upper().replace("IB", "B")
+    for unit, mult in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("KB", 1e3), ("B", 1)):
+        if t.endswith(unit):
+            try:
+                return float(t[: -len(unit)]) * mult
+            except ValueError:
+                return None
+    return None
+
+
+_MEMORY_NOTE_SHOWN = False
+
+
+def effective_memory_limit(cfg: Settings) -> str:
+    """KKBOX_MEMORY_LIMIT, но не больше 65 % доступной памяти. В Docker Desktop контейнер видит память VM WSL2,
+    которая обычно меньше памяти компьютера: лимит из .env (например, 10GB) там приводит к «Cannot allocate memory»."""
+    global _MEMORY_NOTE_SHOWN
+    asked, total = parse_size(cfg.memory_limit), system_memory_bytes()
+    if not asked or not total or asked <= 0.65 * total:
+        return cfg.memory_limit
+    capped = f"{0.65 * total / 1e9:.1f}GB"
+    if not _MEMORY_NOTE_SHOWN:
+        log(f"лимит памяти DuckDB снижен: KKBOX_MEMORY_LIMIT={cfg.memory_limit}, а доступно {total / 1e9:.1f} ГБ → {capped}")
+        _MEMORY_NOTE_SHOWN = True
+    return capped
+
+
 def connect(cfg: Settings) -> duckdb.DuckDBPyConnection:
-    """База DuckDB в памяти: этапы читают и пишут Parquet, файл work.duckdb ноутбука PA-S1 не трогается."""
+    """База DuckDB в памяти: этапы читают и пишут Parquet, файл work.duckdb ноутбука PA-S1 не трогается.
+    Промежуточные данные, не влезающие в лимит, DuckDB выгружает во временную папку cfg.tmp."""
     cfg.tmp.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
-    con.execute(f"SET memory_limit = '{cfg.memory_limit}'")
+    con.execute(f"SET memory_limit = '{effective_memory_limit(cfg)}'")
     con.execute(f"SET threads = {cfg.threads}")
     con.execute(f"SET temp_directory = '{cfg.tmp.as_posix()}'")
     con.execute("SET preserve_insertion_order = false")

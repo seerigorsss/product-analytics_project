@@ -110,19 +110,29 @@ def build_clean(con: duckdb.DuckDBPyConnection, cfg: Settings, out_dir: Path) ->
     con.execute(f"CREATE OR REPLACE VIEW labels AS SELECT * FROM read_parquet('{P}/labels.parquet')")
     con.execute(f"CREATE OR REPLACE VIEW user_daily_raw AS SELECT * FROM read_parquet('{P}/user_daily/*/*.parquet', hive_partitioning = false)")
 
-    # технические аккаунты — правила T1/T2 PA-S1 §2.2.4
+    # технические аккаунты — правила T1/T2 PA-S1 §2.2.4. Результат тот же, что у PA-S1, но памяти нужно на порядки
+    # меньше: группировка всех 410 млн строк по 5 млн пользователей заменена двумя лёгкими проходами.
+    # 1) считаем только «подозрительные» дни (некорректные секунды или ≥ 23 ч) — это доли процента строк;
+    # 2) число всех дней (для правила T1) — только для кандидатов, их тысячи.
     con.execute(f"""
+    CREATE OR REPLACE TEMP TABLE bad_candidates AS
+    SELECT uid,
+           COUNT(*) FILTER (WHERE n_bad_secs > 0 OR total_secs > {SECS_PER_DAY}) AS impossible_days,
+           COUNT(*) FILTER (WHERE total_secs >= {SECS_PER_DAY - 3600})           AS nonstop_days
+    FROM user_daily_raw
+    WHERE n_bad_secs > 0 OR total_secs >= {SECS_PER_DAY - 3600}
+    GROUP BY uid
+    HAVING impossible_days >= 5 OR nonstop_days >= 7""")
+    con.execute("""
     CREATE OR REPLACE TABLE bad_users AS
-    WITH s AS (
-        SELECT uid, COUNT(*) AS n_days,
-               COUNT(*) FILTER (WHERE n_bad_secs > 0 OR total_secs > {SECS_PER_DAY}) AS impossible_days,
-               COUNT(*) FILTER (WHERE total_secs >= {SECS_PER_DAY - 3600})           AS nonstop_days
-        FROM user_daily_raw GROUP BY uid)
-    SELECT uid, n_days, impossible_days, nonstop_days,
-           CASE WHEN impossible_days >= 5 AND impossible_days >= 0.5 * n_days
+    WITH n AS (
+        SELECT uid, COUNT(*) AS n_days FROM user_daily_raw
+        WHERE uid IN (SELECT uid FROM bad_candidates) GROUP BY uid)
+    SELECT c.uid, n.n_days, c.impossible_days, c.nonstop_days,
+           CASE WHEN c.impossible_days >= 5 AND c.impossible_days >= 0.5 * n.n_days
                 THEN 'T1' ELSE 'T2' END AS reason
-    FROM s
-    WHERE (impossible_days >= 5 AND impossible_days >= 0.5 * n_days) OR nonstop_days >= 7""")
+    FROM bad_candidates c JOIN n USING (uid)
+    WHERE (c.impossible_days >= 5 AND c.impossible_days >= 0.5 * n.n_days) OR c.nonstop_days >= 7""")
 
     # профили и транзакции — правила очистки PA-S1 §2.2.6
     con.execute(f"""

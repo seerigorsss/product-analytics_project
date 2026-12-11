@@ -233,7 +233,9 @@ KKBOX_DATA=fake docker compose up --build       # демо-данные гене
 
 - В контейнер монтируется папка проекта, поэтому готовый слой PA-S1, кэш этапов и результаты остаются на диске. В конце контейнер выполняет `pa_s3_churn_forecast.ipynb` и сохраняет его с выводами.
 - Если нет ни слоя, ни CSV, этап `extract` скачает данные с Kaggle — передайте токен: `KAGGLE_API_TOKEN=<токен> docker compose up --build`.
-- Docker Desktop по умолчанию даёт контейнеру часть RAM: проверьте лимит в настройках и задайте `KKBOX_MEMORY_LIMIT` в `.env` с запасом (≈ 60 % лимита контейнера).
+- Сначала запустите Docker Desktop и дождитесь статуса *Engine running*; иначе `docker compose` ответит `open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`.
+- Контейнер видит не всю память компьютера, а память виртуальной машины WSL2 (по умолчанию около половины RAM). Пайплайн сам снижает лимит DuckDB до 65 % доступной памяти и пишет об этом в журнал, поэтому `KKBOX_MEMORY_LIMIT=10GB` из `.env` контейнер не уронит. Временные файлы DuckDB в контейнере лежат в `/tmp/duckdb`, а не на диске Windows. Чтобы дать больше памяти, создайте `C:\Users\<имя>\.wslconfig` с секцией `[wsl2]` и строкой `memory=12GB`, затем выполните `wsl --shutdown`.
+- Чтение 5+ ГБ Parquet с диска Windows через Docker медленнее, чем без Docker. Для расчёта на полных данных быстрее `python -m pipeline --notebook` в venv, а `docker compose up --build` после этого возьмёт готовые этапы из кэша.
 - В Linux файлы, созданные контейнером, принадлежат root. Вернуть себе: `sudo chown -R $USER data reports pa_s3_churn_forecast.ipynb`.
 
 ### Запуск без Docker
@@ -312,6 +314,7 @@ df = db.sql(f"""
 | `KKBOX_THREADS` | все ядра | число потоков DuckDB (и моделей PA-S3) |
 | `KKBOX_FAKE_USERS` | `5000` | PA-S3: сколько пользователей сгенерировать, если демо-данных ещё нет |
 | `KAGGLE_API_TOKEN` | — | PA-S3 в Docker: токен Kaggle, если данных нет и их нужно скачать |
+| `KKBOX_TMP_DIR` | `data/tmp` | PA-S3: папка для временных файлов DuckDB (в Docker — `/tmp/duckdb` внутри контейнера) |
 
 Параметры анализа (окно, правило оттока, порог вовлечённости, маржа) зафиксированы в первой ячейке ноутбука и в следующих сдачах не меняются.
 
@@ -357,7 +360,8 @@ df = db.sql(f"""
 | Нужно пересобрать рабочий слой с нуля | Удалите `data/processed/kkbox_p100/` и выполните ноутбук заново |
 | PA-S3: `ValidationError: Проверки данных не пройдены` | Этап `validate` нашёл критическую проблему; список проверок — в журнале и в `data/processed/<режим>/s3/validate/validation.json` |
 | PA-S3: нужно пересчитать этап, хотя кэш считает его готовым | `python -m pipeline --force <этап>` (`--force all` — всё) или удалите `data/processed/<режим>/s3/<этап>/` |
-| PA-S3 в Docker: `Killed` или код выхода 137 | Контейнеру не хватило памяти: увеличьте лимит в Docker Desktop или уменьшите `KKBOX_MEMORY_LIMIT` и `KKBOX_THREADS` |
+| PA-S3 в Docker: `Killed`, код выхода 137 или `Cannot allocate memory` | Контейнеру не хватило памяти: дайте WSL2 больше памяти (`.wslconfig`, см. раздел PA-S3) или уменьшите `KKBOX_MEMORY_LIMIT` и `KKBOX_THREADS` (например, `4GB` и `4`); либо считайте без Docker: `python -m pipeline --notebook` |
+| `docker compose`: `open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified` | Не запущен Docker Desktop: запустите его и дождитесь *Engine running*, проверка — `docker info` |
 
 ## Удаление данных после курса
 

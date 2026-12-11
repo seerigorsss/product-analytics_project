@@ -119,7 +119,8 @@ class Settings:
     def __post_init__(self):
         object.__setattr__(self, "raw", ROOT / ("data/raw" if self.data_mode == "kkbox" else "data/fake/raw"))
         object.__setattr__(self, "proc", ROOT / "data" / "processed" / f"{self.data_mode}_p{self.sample_pct}")
-        object.__setattr__(self, "tmp", ROOT / "data" / "tmp")
+        tmp = param("KKBOX_TMP_DIR", "")              # в Docker — папка внутри контейнера (быстрее смонтированного диска)
+        object.__setattr__(self, "tmp", Path(tmp) if tmp else ROOT / "data" / "tmp")
         object.__setattr__(self, "reports", ROOT / "reports")
         object.__setattr__(self, "s3", self.proc / "s3")
 
