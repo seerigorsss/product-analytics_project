@@ -1,0 +1,23 @@
+# Пайплайн PA-S3 одной командой:
+#   docker compose up --build                     # режим из .env (по умолчанию — настоящие данные из data/raw)
+#   KKBOX_DATA=fake docker compose up --build     # демо-данные генерируются сами: проверка окружения за пару минут
+#
+# Папка проекта монтируется в контейнер: готовый слой PA-S1 (data/processed), кэш этапов и результаты
+# (reports/, ноутбук с выводами) остаются на диске. Повторный запуск берёт готовые этапы из кэша.
+# Если в data/raw нет CSV и слоя ещё нет, этап extract скачает данные с Kaggle — передайте токен:
+#   KAGGLE_API_TOKEN=<токен> docker compose up --build
+services:
+  pipeline:
+    build: .
+    image: kkbox-pa-s3:latest
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      KKBOX_DATA: ${KKBOX_DATA:-kkbox}
+      KKBOX_SAMPLE_PCT: ${KKBOX_SAMPLE_PCT:-100}
+      KKBOX_MEMORY_LIMIT: ${KKBOX_MEMORY_LIMIT:-6GB}
+      KKBOX_THREADS: ${KKBOX_THREADS:-}
+      KKBOX_FAKE_USERS: ${KKBOX_FAKE_USERS:-5000}
+      KAGGLE_API_TOKEN: ${KAGGLE_API_TOKEN:-}
+    command: ["--notebook"]

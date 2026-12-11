@@ -27,3 +27,8 @@ __pycache__/
 Thumbs.db
 .idea/
 .vscode/
+
+# ── PA-S3: результаты прогонов на демо-данных не коммитим (сдаётся прогон kkbox_p100) ──
+reports/s3_fake_p*/
+reports/summary_s3_fake_p*.json
+reports/pa_s3_report_fake_p*.md

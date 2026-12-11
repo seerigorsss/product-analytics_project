@@ -1,0 +1,14 @@
+# данные монтируются томом, в образ не копируются (десятки ГБ)
+data/
+.git/
+.venv/
+venv/
+env/
+.env
+kaggle.json
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.idea/
+.vscode/
+*.pdf
