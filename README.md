@@ -257,7 +257,7 @@ python -m pipeline --stages forecast          # только прогноз (и 
 ### Перед сдачей PA-S3
 
 - [ ] Пайплайн выполнен с `KKBOX_DATA=kkbox` и `KKBOX_SAMPLE_PCT=100`: `docker compose up --build` или `python -m pipeline --notebook`.
-- [ ] `pa_s3_churn_forecast.ipynb` сохранён **с выводами**, без плашки «Демо-данные»; выводы `say(...)` перечитаны.
+- [ ] `pa_s3_churn_forecast.ipynb` сохранён **с выводами**, без плашки «Демо-данные». Тексты «Вывод» написаны по прогону `kkbox_p100`: после перезапуска на других данных их нужно переписать.
 - [ ] В §6 ноутбука — «Ряды пайплайна совпадают с PA-S1»: база EPS и DAU те же, что в `reports/summary_kkbox_p100.json`.
 - [ ] Закоммичены `pa_s3_churn_forecast.ipynb`, `reports/summary_s3_kkbox_p100.json`, `reports/pa_s3_report_kkbox_p100.md`, `reports/s3_kkbox_p100/`.
 
