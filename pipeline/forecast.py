@@ -1,6 +1,7 @@
 """Этап forecast: прогноз ключевых метрик Prophet и наивными baseline.
 
-Ряды (из этапа transform, определения PA-S1):
+Ряды (из этапа transform, определения PA-S1; очистка на закрытие каждого месяца — ряд не знает о флагах технических
+аккаунтов, поставленных позже):
   • DAU по дням — 821 день, недельная и годовая сезонность, Лунный Новый год. Основной ряд для Prophet.
   • EPS (North Star: платящие подписчики с ≥ 8 активными днями) по месяцам — 24 точки с апреля 2015 г.
 
@@ -127,11 +128,15 @@ def forecast_dau(dau: pd.DataFrame) -> dict:
     future = pd.DataFrame({"ds": future_idx, "yhat_prophet": pf_all["yhat"].to_numpy(),
                            "lower": pf_all["yhat_lower"].to_numpy(), "upper": pf_all["yhat_upper"].to_numpy(),
                            **{f"yhat_{k}": v for k, v in naive_daily(s, future_idx).items()}})
-    in_base = s[s.index.strftime("%Y-%m").isin(BASE_MONTHS)]
-    base = float(in_base.groupby(in_base.index.strftime("%Y-%m")).mean().mean())   # как в PA-S1: среднее месячных средних
+    def base_of(series: pd.Series) -> float:   # как в PA-S1: среднее месячных средних базовых месяцев
+        in_base = series[series.index.strftime("%Y-%m").isin(BASE_MONTHS)]
+        return float(in_base.groupby(in_base.index.strftime("%Y-%m")).mean().mean())
+
+    base = base_of(s)
+    base_s1 = base_of(dau.set_index("log_date")["dau_s1def"].astype(float)) if "dau_s1def" in dau else base
     return {"metrics": metrics, "by_week": by_week, "by_month": by_month, "worst_days": worst.to_dict("records"),
             "holdout": hold, "future": future, "train_days": int(train.notna().sum()), "test_days": int(test.notna().sum()),
-            "base": base, "future_mean": float(future["yhat_prophet"].mean()),
+            "base": base, "base_s1def": base_s1, "future_mean": float(future["yhat_prophet"].mean()),
             "future_by_month": future.groupby(future["ds"].dt.strftime("%Y-%m"))["yhat_prophet"].mean().to_dict()}
 
 
@@ -197,10 +202,14 @@ def forecast_eps(monthly: pd.DataFrame) -> dict:
                            "lower": pf_all["yhat_lower"].to_numpy(), "upper": pf_all["yhat_upper"].to_numpy(),
                            **{f"yhat_{k}": v for k, v in naive_monthly(s, future_idx).items()}})
     base = float(s[s.index.strftime("%Y-%m").isin(BASE_MONTHS)].mean())
+    base_s1 = base
+    if "eps_s1def" in monthly:   # база в определении PA-S1 (флаги по всей истории): от неё зафиксирована цель +5 %
+        m_s1 = monthly.assign(m=pd.to_datetime(monthly["month_start"]).dt.strftime("%Y-%m"))
+        base_s1 = float(m_s1.loc[m_s1["m"].isin(BASE_MONTHS), "eps_s1def"].astype(float).mean())
     return {"metrics": metrics, "holdout": hold, "future": future, "series": s.rename("eps").reset_index(),
             "rolling": roll, "rolling_mape": {m: {int(h): float(v) for h, v in r.items()} for m, r in roll_mape.iterrows()},
             "rolling_mape_all": roll_all.to_dict(), "train_months": int(len(train)), "test_months": int(len(test)),
-            "base": base, "target": 1.05 * base}
+            "base": base, "base_s1def": base_s1, "target": 1.05 * base_s1}
 
 
 def run(cfg: Settings, out_dir: Path) -> dict:
@@ -224,10 +233,11 @@ def run(cfg: Settings, out_dir: Path) -> dict:
         "holdout_start": FC_HOLDOUT_START, "end": END,
         "dau": {"models": DAU_MODELS, "metrics": d["metrics"], "by_week": d["by_week"], "by_month": d["by_month"],
                 "worst_days": d["worst_days"], "train_days": d["train_days"], "test_days": d["test_days"],
-                "base": d["base"], "future_mean": d["future_mean"], "future_by_month": d["future_by_month"]},
+                "base": d["base"], "base_s1def": d["base_s1def"], "future_mean": d["future_mean"],
+                "future_by_month": d["future_by_month"]},
         "eps": {"models": EPS_MODELS, "metrics": e["metrics"], "rolling_mape": e["rolling_mape"],
                 "rolling_mape_all": e["rolling_mape_all"], "train_months": e["train_months"],
-                "test_months": e["test_months"], "base": e["base"], "target": e["target"],
+                "test_months": e["test_months"], "base": e["base"], "base_s1def": e["base_s1def"], "target": e["target"],
                 "future": e["future"].to_dict("records"), "holdout": e["holdout"].to_dict("records")},
     }
     write_json(out_dir / "forecast.json", result)

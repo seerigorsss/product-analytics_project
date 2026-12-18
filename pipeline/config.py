@@ -66,6 +66,27 @@ LABEL_SETS = {
 }
 TRAIN_MONTH = next(m for m, v in LABEL_SETS.items() if v["role"] == "train")
 HOLDOUT_MONTH = next(m for m, v in LABEL_SETS.items() if v["role"] == "holdout")
+
+# ── PA-S3 · лаг меток: имитация прода на дату скоринга отложенного месяца ──
+# Исход метки месяца M известен только через 30 дней после окончания подписки — к концу месяца M + 1.
+# Поэтому на 1 марта 2017 г. (скоринг отложенного марта) февральских исходов ещё нет: модель в проде могла бы
+# учиться только на окончаниях, у которых окончание + 30 дней < 1 марта, то есть до 29 января включительно.
+# Официальных меток KKBox за январь нет, поэтому ранние метки строятся правилом оттока PA-S1 (§3) только
+# по транзакциям, известным к дате known_by. Февральские метки по правилу нужны для разложения разницы:
+# «другое определение метки» (официальная → правило, тот же месяц) и «лаг» (февраль → январь).
+PROD_DATE = LABEL_SETS[HOLDOUT_MONTH]["snapshot"]             # дата, на которую имитируем прод: 2017-03-01
+RULE_LABEL_SETS = {
+    "2017-01": {"snapshot": "2017-01-01", "known_by": PROD_DATE, "role": "prod"},
+    "2017-02": {"snapshot": "2017-02-01", "known_by": "2017-04-01", "role": "same_month"},   # 28.02 + 30 дней < 01.04
+}
+LAG_SCENARIOS = {   # обучающий набор → описание; проверка у всех — официальные метки отложенного месяца
+    "official": {"features": f"features_{TRAIN_MONTH}", "label": f"официальные метки {TRAIN_MONTH}",
+                 "known_by": "≈ 2017-03-30", "available_at_prod": False},
+    "rule_same_month": {"features": "features_2017-02_rule", "label": "правило PA-S1, окончания 2017-02",
+                        "known_by": "2017-03-30", "available_at_prod": False},
+    "rule_prod": {"features": "features_2017-01_rule", "label": "правило PA-S1, окончания 2017-01-01…29",
+                  "known_by": PROD_DATE, "available_at_prod": True},
+}
 VALID_SHARE = 0.20            # доля обучающего месяца под валидацию: ранняя остановка XGBoost и выбор порога
 ACTIVITY_LOOKBACK = 180       # дней логов до среза для признаков активности
 TOP_CATEGORIES = {"last_method": 12, "city": 10, "registered_via": 6, "gender": 3}  # one-hot: самые частые в обучении

@@ -4,7 +4,12 @@
   • обучающий месяц (метки 2017-02, срез 2017-02-01) делится случайно 80/20 со стратификацией и сидом:
     80 % — обучение, 20 % — валидация (ранняя остановка XGBoost, выбор лучшей модели, выбор порога);
   • отложенная выборка — следующий месяц (метки 2017-03, срез 2017-03-01). На ней ничего не подбирается,
-    только считаются итоговые метрики. Это проверка «вне времени»: так модель и будет работать в проде.
+    только считаются итоговые метрики. Это проверка «вне времени», но ретроспективная: исходы февраля известны
+    только к концу марта, а модель применяется 1 марта. Поэтому её оценки — верхняя граница качества в проде.
+  • лаг меток (label_lag): лучшая модель с теми же параметрами переобучается на метках, которые были бы известны
+    к 1 марта (правило оттока PA-S1, окончания 1–29 января, срез 2017-01-01), и проверяется на тех же мартовских
+    метках. Промежуточный сценарий — правило PA-S1 на февральских окончаниях — отделяет эффект определения метки
+    (официальная → правило) от эффекта лага (февраль → январь).
 
 Модели: два baseline (самый частый класс; бизнес-правило «ручная оплата / отмена»), логистическая регрессия,
 случайный лес, XGBoost. Все случайности — от одного сида config.SEED.
@@ -29,9 +34,9 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from xgboost import XGBClassifier
 
 from .common import log, read_json, read_parquet, write_json, write_parquet
-from .config import (BUDGET_SHARE, HOLDOUT_MONTH, LABEL_SETS, MODEL_PARAMS, PERM_REPEATS, PERM_SAMPLE, SEED,
-                     SENS_SAVE_RATES, SENS_SAVED_MONTHS, TOP_CATEGORIES, TRAIN_MONTH, VALID_SHARE, Settings,
-                     cost_model)
+from .config import (BUDGET_SHARE, HOLDOUT_MONTH, LABEL_SETS, LAG_SCENARIOS, MODEL_PARAMS, PERM_REPEATS, PERM_SAMPLE,
+                     RULE_LABEL_SETS, SEED, SENS_SAVE_RATES, SENS_SAVED_MONTHS, TOP_CATEGORIES, TRAIN_MONTH, VALID_SHARE,
+                     Settings, cost_model)
 
 MODEL_NAMES = {
     "majority": "Baseline: самый частый класс",
@@ -52,7 +57,8 @@ PROFILE_COLS = ["last_auto_renew", "cancel_30d", "last_is_cancel", "days_to_expi
 
 
 def params(cfg: Settings) -> dict:
-    return {"seed": SEED, "valid_share": VALID_SHARE, "label_sets": LABEL_SETS, "top": TOP_CATEGORIES,
+    return {"seed": SEED, "valid_share": VALID_SHARE, "label_sets": LABEL_SETS, "rule_label_sets": RULE_LABEL_SETS,
+            "lag_scenarios": LAG_SCENARIOS, "top": TOP_CATEGORIES,
             "models": MODEL_PARAMS, "cost": cost_model(), "budget": BUDGET_SHARE, "perm": [PERM_SAMPLE, PERM_REPEATS],
             "sens": [SENS_SAVE_RATES, SENS_SAVED_MONTHS], "threads": cfg.threads}
 
@@ -270,6 +276,82 @@ def permutation_importance(predict, X: np.ndarray, y: np.ndarray, groups: dict[s
     return sorted(rows, key=lambda r: -r["auc_drop"])
 
 
+# ───────────────────────── лаг меток ─────────────────────────
+def fit_predict(name: str, spec: list[dict], tr: pd.DataFrame, va: pd.DataFrame, hold: pd.DataFrame,
+                threads: int) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Та же модель и те же параметры, что в основной схеме, на другом обучающем наборе: прогнозы валидации и отложенной."""
+    enc = Encoder(spec).fit(tr)
+    y_tr, y_va = tr["y"].to_numpy(int), va["y"].to_numpy(int)
+    X_tr_df, X_va_df, X_ho_df = enc.transform(tr), enc.transform(va), enc.transform(hold)
+    info = {}
+    if name == "logreg":
+        mdl = make_logreg(enc).fit(X_tr_df, y_tr)
+        return mdl.predict_proba(X_va_df)[:, 1], mdl.predict_proba(X_ho_df)[:, 1], info
+    X_tr, X_va, X_ho = (d.to_numpy(np.float32) for d in (X_tr_df, X_va_df, X_ho_df))
+    if name == "random_forest":
+        mdl = RandomForestClassifier(**MODEL_PARAMS["random_forest"], n_jobs=threads, random_state=SEED).fit(X_tr, y_tr)
+    else:
+        mdl = XGBClassifier(**MODEL_PARAMS["xgboost"], tree_method="hist", eval_metric="auc", random_state=SEED,
+                            n_jobs=threads)
+        mdl.fit(X_tr, y_tr, eval_set=[(X_va, y_va)], verbose=False)
+        info["best_iteration"] = int(mdl.best_iteration + 1)
+    return mdl.predict_proba(X_va)[:, 1], mdl.predict_proba(X_ho)[:, 1], info
+
+
+def label_lag(cfg: Settings, best: str, spec: list[dict], hold: pd.DataFrame, main: dict, cost: dict) -> dict:
+    """Насколько оценка качества зависит от того, какие метки доступны на дату прогноза.
+
+    Для каждого обучающего набора из LAG_SCENARIOS: лучшая модель с теми же параметрами, 80/20 с тем же сидом,
+    порог — по прибыли на своей валидации (как сделали бы в проде), проверка — на официальных метках марта."""
+    tdir = cfg.s3 / "transform"
+    y_ho = hold["y"].to_numpy(int)
+    preds_ho, rows = {}, []
+    for key, sc in LAG_SCENARIOS.items():
+        row = {"key": key, **sc, "model": best}
+        if key == "official":
+            p_va, p_ho, y_va = main["p_va"], main["p_ho"], main["y_va"]
+            row.update(n_train=main["n_train"], train_churn=main["train_churn"], snapshot=LABEL_SETS[TRAIN_MONTH]["snapshot"],
+                       best_iteration=main.get("best_iteration"))
+        else:
+            path = tdir / f"{sc['features']}.parquet"
+            full = read_parquet(path) if path.is_file() else pd.DataFrame()
+            if len(full) < 50 or full["y"].nunique() < 2:
+                rows.append({**row, "skipped": f"мало данных в {path.name}: {len(full)} строк"})
+                log(f"model: лаг меток — сценарий {key} пропущен ({len(full)} строк)")
+                continue
+            tr, va = train_test_split(full, test_size=VALID_SHARE, stratify=full["y"], random_state=SEED)
+            tr, va = tr.reset_index(drop=True), va.reset_index(drop=True)
+            t0 = time.time()
+            p_va, p_ho, info = fit_predict(best, spec, tr, va, hold, cfg.threads)
+            y_va = va["y"].to_numpy(int)
+            row.update(n_train=len(tr), train_churn=float(tr["y"].mean()), snapshot=str(full["snapshot"].iloc[0])[:10],
+                       fit_seconds=time.time() - t0, **info)
+            log(f"model: лаг меток — {key}: обучение {len(tr):,} (отток {tr['y'].mean():.3f}) · "
+                f"ROC-AUC на отложенной {roc_auc_score(y_ho, p_ho):.4f} · {time.time() - t0:.1f} с")
+        preds_ho[key] = p_ho
+        t_star = best_threshold(y_va, p_va, cost)
+        row.update(holdout=basic_metrics(y_ho, p_ho), calibration=calibration(y_ho, p_ho),
+                   valid=basic_metrics(y_va, p_va),
+                   threshold={"value": t_star, "holdout": at_threshold(y_ho, p_ho, t_star, cost)},
+                   bayes=at_threshold(y_ho, p_ho, cost["bayes_threshold"], cost),
+                   oracle=at_threshold(y_ho, p_ho, best_threshold(y_ho, p_ho, cost), cost))
+        rows.append(row)
+    if preds_ho:
+        auc_ho, _, _ = auc_table(y_ho, preds_ho)
+        for row in rows:
+            if row["key"] in auc_ho:
+                row["holdout"].update(auc_ho[row["key"]])
+                if row["key"] != "official" and "official" in preds_ho:
+                    row["diff_vs_official"] = delong_diff(y_ho, preds_ho, row["key"], "official")
+        if {"rule_same_month", "rule_prod"} <= set(preds_ho):
+            lag_only = delong_diff(y_ho, preds_ho, "rule_prod", "rule_same_month")
+        else:
+            lag_only = None
+    else:
+        lag_only = None
+    return {"model": best, "scenarios": rows, "lag_only": lag_only}
+
+
 # ───────────────────────── этап ─────────────────────────
 def run(cfg: Settings, out_dir: Path) -> dict:
     tdir = cfg.s3 / "transform"
@@ -421,6 +503,14 @@ def run(cfg: Settings, out_dir: Path) -> dict:
     log(f"model: permutation importance ({MODEL_NAMES[best]}, {len(sample):,} строк) · {time.time() - t0:.1f} с")
     lr_coefs = sorted(({"column": k, "coef": float(v)} for k, v in lr_coef.items()), key=lambda r: -abs(r["coef"]))
 
+    # ── лаг меток: что модель могла бы знать на 1 марта ──
+    t0 = time.time()
+    lag = label_lag(cfg, best, spec, hold, {"p_va": preds["valid"][best], "p_ho": preds["holdout"][best], "y_va": y_va,
+                                            "n_train": len(tr), "train_churn": float(y_tr.mean()),
+                                            "best_iteration": int(xgb.best_iteration + 1) if best == "xgboost" else None},
+                    cost)
+    log(f"model: лаг меток · {time.time() - t0:.1f} с")
+
     # ── сохранение ──
     models_dir = out_dir / "models"
     models_dir.mkdir(exist_ok=True)
@@ -449,6 +539,7 @@ def run(cfg: Settings, out_dir: Path) -> dict:
         "deciles_rule": deciles(y_ho, preds["holdout"]["rule"], np.random.default_rng(SEED + 3)),
         "importance": imp.sort_values("xgb_gain", ascending=False).to_dict("records"),
         "permutation": perm, "logreg_coefficients": lr_coefs[:40],
+        "label_lag": lag,
     }
     write_json(out_dir / "metrics.json", result)
     outputs = [out_dir / "metrics.json", out_dir / "predictions_valid.parquet", out_dir / "predictions_holdout.parquet",

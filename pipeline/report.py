@@ -48,19 +48,24 @@ def load_artifacts(cfg: Settings) -> dict:
     }
 
 
-def s1_consistency(cfg: Settings, fc: dict) -> dict:
-    """Сверка с PA-S1: те же определения должны дать те же базовые значения."""
+def s1_consistency(cfg: Settings, fc: dict, transform: dict | None = None) -> dict:
+    """Сверка с PA-S1. В определении PA-S1 (технические аккаунты по всей истории) база EPS и DAU должна совпасть
+    до единицы. Ряды для прогноза очищены на дату (закрытие месяца) — их отличие от PA-S1 показывается отдельно."""
     path = cfg.reports / f"summary_{cfg.tag}.json"
     if not path.is_file():
         return {"available": False}
     s1 = read_json(path)
     out = {"available": True, "source": path.relative_to(cfg.root).as_posix()}
-    pairs = {"eps_base": (fc["eps"]["base"] * cfg.scale, s1.get("baseline", {}).get("nsm")),
-             "dau_base": (fc["dau"]["base"] * cfg.scale, s1.get("dau_base"))}
-    for key, (ours, theirs) in pairs.items():
-        out[key] = {"s3": ours, "s1": theirs,
-                    "rel_diff": (ours - theirs) / theirs if theirs else None,
-                    "ok": bool(theirs) and abs(ours - theirs) / theirs < 1e-6}
+    pairs = {"eps_base": (fc["eps"].get("base_s1def", fc["eps"]["base"]), fc["eps"]["base"], s1.get("baseline", {}).get("nsm")),
+             "dau_base": (fc["dau"].get("base_s1def", fc["dau"]["base"]), fc["dau"]["base"], s1.get("dau_base"))}
+    for key, (s1def, asof, theirs) in pairs.items():
+        s1def, asof = s1def * cfg.scale, asof * cfg.scale
+        out[key] = {"s3": s1def, "s1": theirs, "rel_diff": (s1def - theirs) / theirs if theirs else None,
+                    "ok": bool(theirs) and abs(s1def - theirs) / theirs < 1e-6,
+                    "asof": asof, "asof_rel_diff": (asof - theirs) / theirs if theirs else None}
+    if transform and s1.get("bad_users") is not None:
+        full = transform["clean"]["asof"][transform["clean"]["full_cutoff"]]["bad_users"] * cfg.scale
+        out["bad_users"] = {"s3": full, "s1": s1["bad_users"] * cfg.scale, "ok": full == s1["bad_users"] * cfg.scale}
     return out
 
 
@@ -114,6 +119,27 @@ def write_markdown(cfg: Settings, art: dict, summary: dict) -> Path:
     eps_rows = [f"| {fc['eps']['models'][k]} | {pct(fc['eps']['metrics'][k]['mape'], 2)} | "
                 f"{pct(fc['eps']['rolling_mape_all'].get(k), 2)} |" for k in fc["eps"]["metrics"]]
     perm = ", ".join(f"`{r['feature']}`" for r in m["permutation"][:6])
+    lag_rows = []
+    for r in m["label_lag"]["scenarios"]:
+        if "holdout" not in r:
+            lag_rows.append(f"| {r['label']} | {r['known_by']} | — | — | пропущен: {r.get('skipped', '')} | — | — | — | — |")
+            continue
+        h, d = r["holdout"], r.get("diff_vs_official")
+        lag_rows.append(f"| {r['label']} | {r['known_by']} | {num(r['n_train'] * cfg.scale)} | {pct(r['train_churn'])} | "
+                        f"{dec(h['roc_auc'])} [{dec(h.get('auc_low'))}; {dec(h.get('auc_high'))}] | "
+                        f"{dec(d['diff'], 4) + ' [' + dec(d['low'], 4) + '; ' + dec(d['high'], 4) + ']' if d else '—'} | "
+                        f"{dec(h['pr_auc'])} | {pct(h['mean_pred'], 2)} / {pct(h['churn_rate'], 2)} | "
+                        f"{money(r['threshold']['holdout']['profit_per_1000'])} |")
+    chk = summary["s1_check"]
+    if chk.get("available"):
+        e, d = chk["eps_base"], chk["dau_base"]
+        s1_text = (("В определении PA-S1 (технические аккаунты по всей истории) совпадает"
+                    if e["ok"] and d["ok"] else "Расходится — сводка PA-S1 от другого прогона данных?")
+                   + f". EPS база: {num(e['s3'])} (PA-S1: {num(e['s1'])}); DAU база: {num(d['s3'])} (PA-S1: {num(d['s1'])}). "
+                   + f"Ряды для прогноза очищены на закрытие каждого месяца: база EPS {num(e['asof'])} "
+                   + f"({pct(e['asof_rel_diff'], 3)} к PA-S1), DAU {num(d['asof'])} ({pct(d['asof_rel_diff'], 3)}).")
+    else:
+        s1_text = "Сводки PA-S1 для этого режима нет — сверка пропущена."
     text = f"""# PA-S3 · Модели оттока и прогноз — отчёт прогона `{cfg.tag}`
 
 Сформирован этапом `report` пайплайна ({time.strftime('%Y-%m-%d %H:%M')}). Подробный разбор с интерпретацией —
@@ -122,9 +148,11 @@ def write_markdown(cfg: Settings, art: dict, summary: dict) -> Path:
 ## Отток
 
 Задача: на 1-е число месяца для пользователей, у которых подписка заканчивается в этом месяце, предсказать отток —
-нет новой действующей подписки в течение 30 дней после окончания (официальная метка KKBox). Признаки — только по
-данным до даты среза. Обучение — метки {m['train_month']} (срез {LABEL_SETS[m['train_month']]['snapshot']}),
-отложенная выборка — метки {m['holdout_month']} (срез {LABEL_SETS[m['holdout_month']]['snapshot']}).
+нет новой действующей подписки в течение 30 дней после окончания (официальная метка KKBox). Признаки и правила
+очистки (технические аккаунты, выбросы цены) — только по данным до даты среза. Обучение — метки {m['train_month']}
+(срез {LABEL_SETS[m['train_month']]['snapshot']}), отложенная выборка — метки {m['holdout_month']}
+(срез {LABEL_SETS[m['holdout_month']]['snapshot']}). Это ретроспективная проверка вне времени: исходы февраля
+известны только к концу марта, поэтому на 1 марта такой модели ещё нет (см. «Лаг меток»).
 
 | Модель | ROC-AUC обучение | ROC-AUC валидация | ROC-AUC отложенная [95 % ДИ] | PR-AUC | Brier | ECE |
 |---|---|---|---|---|---|---|
@@ -137,6 +165,14 @@ def write_markdown(cfg: Settings, art: dict, summary: dict) -> Path:
 в кампанию попадает {pct(c['flagged_share'])} пользователей ({num(c['flagged'])}), precision {pct(c['precision'])},
 recall {pct(c['recall'])}, ожидаемая прибыль {money(c['profit_month'])} за месяц ({money(c['profit_per_1000'])} на 1000
 пользователей; правило — {money(c['rule_profit_per_1000'])}, «всем» — {money(c['everyone_profit_per_1000'])}).
+
+## Лаг меток: что можно было знать на 1 марта
+
+Та же модель ({names[best]}) и те же параметры, обучение на разных метках, проверка — официальные метки марта:
+
+| Обучающие метки | Известны к | Обучение | Отток в обучении | ROC-AUC [95 % ДИ] | Δ к официальным | PR-AUC | Средний прогноз / факт | Прибыль на 1000 при пороге с валидации |
+|---|---|---|---|---|---|---|---|---|
+{chr(10).join(lag_rows)}
 
 ## Прогноз
 
@@ -154,7 +190,7 @@ EPS (North Star) по месяцам:
 
 ## Сверка с PA-S1
 
-{(('Совпадает' if summary['s1_check']['eps_base']['ok'] and summary['s1_check']['dau_base']['ok'] else 'Расходится — сводка PA-S1 от другого прогона данных?') + '. EPS база: ' + num(summary['s1_check']['eps_base']['s3']) + ' (PA-S1: ' + num(summary['s1_check']['eps_base']['s1']) + '); DAU база: ' + num(summary['s1_check']['dau_base']['s3']) + ' (PA-S1: ' + num(summary['s1_check']['dau_base']['s1']) + ').') if summary['s1_check'].get('available') else 'Сводки PA-S1 для этого режима нет — сверка пропущена.'}
+{s1_text}
 """
     path = cfg.reports / f"pa_s3_report_{cfg.tag}.md"
     path.write_text(text, encoding="utf-8")
@@ -178,6 +214,7 @@ def run(cfg: Settings, out_dir: Path) -> dict:
         "importance": plots.fig_importance(m),
         "deciles": plots.fig_deciles(m),
         "profit": plots.fig_profit(art["curves"], m),
+        "label_lag": plots.fig_label_lag(m),
         "dau_forecast": plots.fig_dau(art["dau"], art["dau_holdout"], art["dau_future"], fc["holdout_start"]),
         "dau_errors": plots.fig_dau_errors(art["dau_holdout"]),
         "eps_forecast": plots.fig_eps(pd.DataFrame({"month_start": art["monthly"]["month_start"],
@@ -211,6 +248,21 @@ def run(cfg: Settings, out_dir: Path) -> dict:
             "comparisons": m["comparisons"], "segments": m["segments"],
             "top_features": m["permutation"][:10], "cost": m["cost"],
         },
+        "label_lag": [{k: r.get(k) for k in ("key", "label", "known_by", "available_at_prod", "snapshot", "n_train",
+                                             "train_churn", "skipped")}
+                      | ({"holdout": {key: r["holdout"].get(key) for key in ("roc_auc", "auc_low", "auc_high", "pr_auc",
+                                                                             "brier", "mean_pred", "churn_rate")},
+                          "ece": r["calibration"]["ece"], "diff_vs_official": r.get("diff_vs_official"),
+                          "threshold": r["threshold"]["value"],
+                          "at_threshold": {key: r["threshold"]["holdout"][key] for key in
+                                           ("flagged_share", "precision", "recall", "profit_per_1000")},
+                          "oracle_profit_per_1000": r["oracle"]["profit_per_1000"]} if "holdout" in r else {})
+                      for r in m["label_lag"]["scenarios"]],
+        "label_lag_only": m["label_lag"].get("lag_only"),
+        "cleaning_asof": {"cutoffs": art["transform"]["clean"]["asof"],
+                          "by_set": {k: v["cleaning"] for k, v in art["transform"]["features"].items()},
+                          "rule_vs_official": {k: v.get("vs_official") for k, v in art["transform"]["features"].items()
+                                               if v.get("source") == "rule"}},
         "campaign": c,
         "ab_test": ab_design(c, 0.0 if flagged_rate is None or pd.isna(flagged_rate) else float(flagged_rate)),
         "forecast": {"holdout_start": fc["holdout_start"],
@@ -221,7 +273,7 @@ def run(cfg: Settings, out_dir: Path) -> dict:
                              "future": [{"month": str(r["ds"])[:7], "eps": r["yhat_prophet"] * cfg.scale,
                                          "lower": r["lower"] * cfg.scale, "upper": r["upper"] * cfg.scale}
                                         for r in fc["eps"]["future"]]}},
-        "s1_check": s1_consistency(cfg, fc),
+        "s1_check": s1_consistency(cfg, fc, art["transform"]),
         "run": {"data": cfg.data_mode, "sample_pct": cfg.sample_pct, "python": platform.python_version(),
                 "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
     }

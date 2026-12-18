@@ -165,6 +165,54 @@ def fig_profit(curves: pd.DataFrame, metrics: dict, models=("rule", "logreg", "r
     return fig
 
 
+LAG_SHORT = {"official": "официальные метки февраля\n(основная схема, ретроспектива)",
+             "rule_same_month": "правило PA-S1, февраль\n(смена определения метки)",
+             "rule_prod": "правило PA-S1, 1–29 января\n(доступно на 1 марта — прод)"}
+LAG_COLORS = {"official": "#8a8a8a", "rule_same_month": "#f2a600", "rule_prod": "#257de0"}
+LAG_LEGEND = {"official": "основная", "rule_same_month": "смена определения", "rule_prod": "прод на 1 марта"}
+
+
+def fig_label_lag(metrics: dict):
+    """Лаг меток: качество и калибровка одной и той же модели при разных обучающих метках, проверка — март."""
+    style()
+    rows = [r for r in metrics["label_lag"]["scenarios"] if "holdout" in r]
+    fig, ax = plt.subplots(1, 3, figsize=(14, 4.4), gridspec_kw={"width_ratios": [1.25, 1, 1.1]})
+    y = np.arange(len(rows))[::-1]
+    for yi, r in zip(y, rows):
+        h = r["holdout"]
+        ax[0].errorbar(h["roc_auc"], yi, xerr=[[h["roc_auc"] - h.get("auc_low", h["roc_auc"])],
+                                               [h.get("auc_high", h["roc_auc"]) - h["roc_auc"]]],
+                       fmt="o", color=LAG_COLORS[r["key"]], ms=7, capsize=4, lw=1.6)
+        ax[0].annotate(f"{h['roc_auc']:.3f}", (h["roc_auc"], yi), xytext=(0, 8), textcoords="offset points",
+                       ha="center", fontsize=8.5, color=INK)
+        ax[1].barh(yi, h["pr_auc"], color=LAG_COLORS[r["key"]], height=0.55)
+        ax[1].annotate(f"{h['pr_auc']:.3f}", (h["pr_auc"], yi), xytext=(4, 0), textcoords="offset points",
+                       va="center", fontsize=8.5, color=INK)
+        cal = r["calibration"]
+        ax[2].plot([b["mean_pred"] for b in cal["bins"]], [b["churn_rate"] for b in cal["bins"]], marker="o", ms=4,
+                   color=LAG_COLORS[r["key"]],
+                   label=f"{LAG_LEGEND[r['key']]}: прогноз {cal['mean_pred']:.1%}, факт {cal['churn_rate']:.1%}")
+    lo = min(r["holdout"].get("auc_low", r["holdout"]["roc_auc"]) for r in rows)
+    hi = max(r["holdout"].get("auc_high", r["holdout"]["roc_auc"]) for r in rows)
+    pad = max(0.01, (hi - lo) * 0.6)
+    ax[0].set(xlim=(lo - pad, hi + pad), yticks=y, yticklabels=[LAG_SHORT[r["key"]] for r in rows],
+              title="ROC-AUC на отложенном марте, 95 % ДИ", xlabel="ROC-AUC")
+    ax[0].tick_params(axis="y", labelsize=8.5)
+    ax[0].grid(axis="y", visible=False)
+    ax[1].set(yticks=y, yticklabels=[], title="PR-AUC на отложенном марте", xlabel="PR-AUC",
+              xlim=(0, 1.2 * max(r["holdout"]["pr_auc"] for r in rows)))
+    ax[1].grid(axis="y", visible=False)
+    lim = max(max(b["mean_pred"], b["churn_rate"]) for r in rows for b in r["calibration"]["bins"])
+    ax[2].plot([0, lim], [0, lim], color=INK_2, lw=1, ls=":")
+    ax[2].set(title="Калибровка на марте: 10 корзин", xlabel="средний прогноз", ylabel="фактическая доля оттока",
+              xlim=(0, lim * 1.02), ylim=(0, lim * 1.02))
+    ax[2].xaxis.set_major_formatter(mtick.PercentFormatter(1.0))
+    ax[2].yaxis.set_major_formatter(mtick.PercentFormatter(1.0))
+    ax[2].legend(fontsize=8, loc="upper left")
+    fig.tight_layout()
+    return fig
+
+
 # ───────────────────────── прогноз ─────────────────────────
 def fig_dau(dau: pd.DataFrame, hold: pd.DataFrame, future: pd.DataFrame, holdout_start: str):
     style()
